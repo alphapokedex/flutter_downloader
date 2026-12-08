@@ -322,6 +322,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
                 }
                 if (times > 3) throw IOException("Stuck in redirect loop")
                 resourceUrl = URL(url)
+                if (pinnedPublicKeyHashes.isNotEmpty() && resourceUrl.protocol.lowercase(Locale.US) != "https") {
+                    throw IOException("Pinned downloads require https")
+                }
                 httpConn = if (ignoreSsl) {
                     trustAllHosts()
                     if (resourceUrl.protocol.lowercase(Locale.US) == "https") {
