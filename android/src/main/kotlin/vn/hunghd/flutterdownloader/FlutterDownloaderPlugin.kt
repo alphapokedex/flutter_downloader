@@ -144,7 +144,11 @@ class FlutterDownloaderPlugin : MethodChannel.MethodCallHandler, FlutterPlugin {
         ignoreSsl = args[2].toString().toInt()
         val pref =
             context?.getSharedPreferences(SHARED_PREFERENCES_KEY, Context.MODE_PRIVATE)
-        pref?.edit()?.putLong(CALLBACK_DISPATCHER_HANDLE_KEY, callbackHandle)?.apply()
+        val pinnedPublicKeyHashes = (args.getOrNull(3) as? List<*>)?.map { it.toString() }?.toSet() ?: emptySet()
+        pref?.edit()
+            ?.putLong(CALLBACK_DISPATCHER_HANDLE_KEY, callbackHandle)
+            ?.putStringSet(PINNED_PUBLIC_KEY_HASHES_KEY, pinnedPublicKeyHashes)
+            ?.apply()
         result.success(null)
     }
 
@@ -453,5 +457,6 @@ class FlutterDownloaderPlugin : MethodChannel.MethodCallHandler, FlutterPlugin {
         private const val TAG = "flutter_download_task"
         const val SHARED_PREFERENCES_KEY = "vn.hunghd.downloader.pref"
         const val CALLBACK_DISPATCHER_HANDLE_KEY = "callback_dispatcher_handle_key"
+        const val PINNED_PUBLIC_KEY_HASHES_KEY = "pinned_public_key_hashes_key"
     }
 }

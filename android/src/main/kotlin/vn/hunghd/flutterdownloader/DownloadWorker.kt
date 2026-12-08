@@ -68,6 +68,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
     private var clickToOpenDownloadedFile = false
     private var debug = false
     private var ignoreSsl = false
+    private var pinnedPublicKeyHashes: Set<String> = emptySet()
     private var lastProgress = 0
     private var primaryId = 0
     private var msgStarted: String? = null
@@ -163,6 +164,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
         debug = inputData.getBoolean(ARG_DEBUG, false)
         step = inputData.getInt(ARG_STEP, 10)
         ignoreSsl = inputData.getBoolean(ARG_IGNORESSL, false)
+        pinnedPublicKeyHashes = applicationContext
+            .getSharedPreferences(FlutterDownloaderPlugin.SHARED_PREFERENCES_KEY, Context.MODE_PRIVATE)
+            .getStringSet(FlutterDownloaderPlugin.PINNED_PUBLIC_KEY_HASHES_KEY, null) ?: emptySet()
         val res = applicationContext.resources
         msgStarted = res.getString(R.string.flutter_downloader_notification_started)
         msgInProgress = res.getString(R.string.flutter_downloader_notification_in_progress)
@@ -330,7 +334,11 @@ class DownloadWorker(context: Context, params: WorkerParameters) :
                     }
                 } else {
                     if (resourceUrl.protocol.lowercase(Locale.US) == "https") {
-                        resourceUrl.openConnection() as HttpsURLConnection
+                        val https = resourceUrl.openConnection() as HttpsURLConnection
+                        if (pinnedPublicKeyHashes.isNotEmpty()) {
+                            https.hostnameVerifier = PublicKeyPinningVerifier(pinnedPublicKeyHashes)
+                        }
+                        https
                     } else {
                         resourceUrl.openConnection() as HttpURLConnection
                     }

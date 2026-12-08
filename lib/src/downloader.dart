@@ -44,6 +44,7 @@ class FlutterDownloader {
   static Future<void> initialize({
     bool debug = false,
     bool ignoreSsl = false,
+    List<String> pinnedPublicKeyHashes = const [],
   }) async {
     assert(
       !_initialized,
@@ -57,6 +58,7 @@ class FlutterDownloader {
       callback.toRawHandle(),
       if (debug) 1 else 0,
       if (ignoreSsl) 1 else 0,
+      pinnedPublicKeyHashes,
     ]);
 
     _initialized = true;

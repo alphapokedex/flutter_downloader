@@ -1,5 +1,6 @@
 #import "FlutterDownloaderPlugin.h"
 #import "DBManager.h"
+#import <CommonCrypto/CommonDigest.h>
 
 #define STATUS_UNDEFINED 0
 #define STATUS_ENQUEUED 1
@@ -27,6 +28,7 @@
 #define KEY_TIME_CREATED @"time_created"
 
 #define NULL_VALUE @"<null>"
+#define KEY_PINNED_PUBLIC_KEY_HASHES @"vn.hunghd.downloader.pinned_public_key_hashes"
 
 #define ERROR_NOT_INITIALIZED [FlutterError errorWithCode:@"not_initialized" message:@"initialize() must called first" details:nil]
 #define ERROR_INVALID_TASK_ID [FlutterError errorWithCode:@"invalid_task_id" message:@"not found task corresponding to given task id" details:nil]
@@ -757,6 +759,8 @@ static NSSearchPathDirectory const kDefaultSearchPathDirectory = NSDocumentDirec
     NSArray *arguments = call.arguments;
     debug = [arguments[1] boolValue];
     _dbManager.debug = debug;
+    NSArray *pinnedPublicKeyHashes = arguments.count > 3 && [arguments[3] isKindOfClass:[NSArray class]] ? arguments[3] : @[];
+    [[NSUserDefaults standardUserDefaults] setObject:pinnedPublicKeyHashes forKey:KEY_PINNED_PUBLIC_KEY_HASHES];
     [self startBackgroundIsolate:[arguments[0] longLongValue]];
     result([NSNull null]);
 }
@@ -1073,6 +1077,65 @@ static NSSearchPathDirectory const kDefaultSearchPathDirectory = NSDocumentDirec
 }
 
 # pragma mark - NSURLSessionTaskDelegate
+- (void)URLSession:(NSURLSession *)session didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completionHandler
+{
+    NSArray *pinnedPublicKeyHashes = [[NSUserDefaults standardUserDefaults] arrayForKey:KEY_PINNED_PUBLIC_KEY_HASHES];
+    if (![challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust] || pinnedPublicKeyHashes.count == 0) {
+        completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
+        return;
+    }
+    SecTrustRef serverTrust = challenge.protectionSpace.serverTrust;
+    NSString *publicKeyHash = [self publicKeyHashForTrust:serverTrust];
+    if (publicKeyHash != nil && [pinnedPublicKeyHashes containsObject:publicKeyHash]) {
+        completionHandler(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:serverTrust]);
+    } else {
+        completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+    }
+}
+
+- (NSString *)publicKeyHashForTrust:(SecTrustRef)serverTrust
+{
+    if (@available(iOS 12.0, *)) {
+        if (!SecTrustEvaluateWithError(serverTrust, NULL) || SecTrustGetCertificateCount(serverTrust) == 0) {
+            return nil;
+        }
+        SecCertificateRef leaf = SecTrustGetCertificateAtIndex(serverTrust, 0);
+        SecKeyRef publicKey = SecCertificateCopyKey(leaf);
+        if (publicKey == NULL) {
+            return nil;
+        }
+        NSData *keyData = (__bridge_transfer NSData *)SecKeyCopyExternalRepresentation(publicKey, NULL);
+        NSDictionary *attributes = (__bridge_transfer NSDictionary *)SecKeyCopyAttributes(publicKey);
+        CFRelease(publicKey);
+        NSData *header = [self subjectPublicKeyInfoHeaderForType:attributes[(__bridge NSString *)kSecAttrKeyType] size:[attributes[(__bridge NSString *)kSecAttrKeySizeInBits] integerValue]];
+        if (keyData == nil || header == nil) {
+            return nil;
+        }
+        NSMutableData *subjectPublicKeyInfo = [NSMutableData dataWithData:header];
+        [subjectPublicKeyInfo appendData:keyData];
+        unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(subjectPublicKeyInfo.bytes, (CC_LONG)subjectPublicKeyInfo.length, digest);
+        return [[NSData dataWithBytes:digest length:CC_SHA256_DIGEST_LENGTH] base64EncodedStringWithOptions:0];
+    }
+    return nil;
+}
+
+- (NSData *)subjectPublicKeyInfoHeaderForType:(NSString *)keyType size:(NSInteger)keySize
+{
+    static const unsigned char rsa2048[] = {0x30, 0x82, 0x01, 0x22, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x03, 0x82, 0x01, 0x0f, 0x00};
+    static const unsigned char rsa4096[] = {0x30, 0x82, 0x02, 0x22, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00, 0x03, 0x82, 0x02, 0x0f, 0x00};
+    static const unsigned char ecP256[] = {0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00};
+    static const unsigned char ecP384[] = {0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00};
+    if ([keyType isEqualToString:(__bridge NSString *)kSecAttrKeyTypeRSA]) {
+        if (keySize == 2048) return [NSData dataWithBytes:rsa2048 length:sizeof(rsa2048)];
+        if (keySize == 4096) return [NSData dataWithBytes:rsa4096 length:sizeof(rsa4096)];
+    } else if ([keyType isEqualToString:(__bridge NSString *)kSecAttrKeyTypeECSECPrimeRandom]) {
+        if (keySize == 256) return [NSData dataWithBytes:ecP256 length:sizeof(ecP256)];
+        if (keySize == 384) return [NSData dataWithBytes:ecP384 length:sizeof(ecP384)];
+    }
+    return nil;
+}
+
 - (void)URLSession:(NSURLSession *)session downloadTask:(NSURLSessionDownloadTask *)downloadTask didWriteData:(int64_t)bytesWritten totalBytesWritten:(int64_t)totalBytesWritten totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite
 {
     if (totalBytesExpectedToWrite == NSURLSessionTransferSizeUnknown) {
